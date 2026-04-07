@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mini RAG Pipeline</title>
+<style>
+  body { font-family: sans-serif; max-width: 1100px; margin: 0 auto; padding: 16px; background: #f5f5f5; color: #222; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  #status { font-size: 13px; color: #555; margin-bottom: 16px; }
+  .layout { display: grid; grid-template-columns: 300px 1fr; gap: 16px; }
+  .panel { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 14px; }
+  label { display: block; font-size: 13px; font-weight: bold; margin: 10px 0 4px; }
+  textarea, select, input[type=number], input[type=text] { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid #ccc; border-radius: 4px; font-size: 13px; font-family: inherit; }
+  textarea { height: 180px; resize: vertical; }
+  button { padding: 8px 14px; border: 1px solid #999; border-radius: 4px; background: #eee; cursor: pointer; font-size: 13px; }
+  button:hover:not(:disabled) { background: #ddd; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #ingest-btn { width: 100%; margin-top: 12px; background: #1a56db; color: #fff; border-color: #1a56db; font-weight: bold; }
+  #ingest-btn:hover:not(:disabled) { background: #1648c4; }
+  .stats { display: flex; gap: 8px; margin-top: 12px; }
+  .stat { flex: 1; text-align: center; border: 1px solid #ddd; border-radius: 4px; padding: 8px 4px; }
+  .stat-val { font-size: 20px; font-weight: bold; color: #1a56db; display: block; }
+  .stat-lbl { font-size: 10px; color: #888; text-transform: uppercase; }
+  .search-row { display: flex; gap: 8px; margin-bottom: 8px; }
+  .search-row input { flex: 1; }
+  .methods { display: flex; gap: 6px; margin-bottom: 8px; }
+  .method-btn { background: #fff; border: 1px solid #ccc; padding: 5px 12px; border-radius: 20px; font-size: 12px; }
+  .method-btn.active { background: #1a56db; color: #fff; border-color: #1a56db; }
+  .samples { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 14px; }
+  .sample-q { font-size: 11px; padding: 3px 10px; border-radius: 20px; background: #f0f0f0; border: 1px solid #ccc; cursor: pointer; }
+  .sample-q:hover { background: #e0e0e0; }
+  #results { display: flex; flex-direction: column; gap: 10px; }
+  .result-card { border: 1px solid #ddd; border-radius: 6px; overflow: hidden; }
+  .result-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #f8f8f8; border-bottom: 1px solid #ddd; font-size: 12px; color: #555; }
+  .rank { font-weight: bold; font-size: 14px; color: #1a56db; min-width: 24px; }
+  .score-bar { flex: 1; height: 5px; background: #e0e0e0; border-radius: 3px; overflow: hidden; }
+  .score-fill { height: 100%; background: #1a56db; }
+  .result-body { padding: 10px 12px; font-size: 13px; line-height: 1.6; background: #fff; }
+  mark { background: #fff3cd; padding: 0 2px; border-radius: 2px; }
+  .prompt-box { border: 1px solid #ddd; border-radius: 6px; overflow: hidden; }
+  .prompt-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: #f8f8f8; border-bottom: 1px solid #ddd; font-size: 12px; font-weight: bold; color: #555; }
+  pre { margin: 0; padding: 12px; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow-y: auto; background: #fff; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .col-label { font-size: 12px; font-weight: bold; color: #555; margin-bottom: 6px; }
+  .msg { text-align: center; padding: 40px; color: #888; font-size: 14px; }
+  @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } .two-col { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<h1>🔍 Mini RAG Pipeline</h1>
+<div id="status">⏳ Loading Python runtime (Pyodide)…</div>
+
+<div class="layout">
+  <div class="panel">
+    <label>Document</label>
+    <textarea id="doc-input" spellcheck="false"></textarea>
+
+    <label>Chunk Strategy</label>
+    <select id="chunk-strategy">
+      <option value="paragraph" selected>Paragraph</option>
+      <option value="sentence">Sentence</option>
+      <option value="fixed">Fixed Size</option>
+      <option value="recursive">Recursive</option>
+    </select>
+
+    <label>Top K Results</label>
+    <input type="number" id="top-k" value="3" min="1" max="10">
+
+    <button id="ingest-btn" disabled>⚡ Ingest &amp; Index</button>
+
+    <div class="stats">
+      <div class="stat"><span class="stat-val" id="stat-chunks">–</span><span class="stat-lbl">Chunks</span></div>
+      <div class="stat"><span class="stat-val" id="stat-vocab">–</span><span class="stat-lbl">Vocab</span></div>
+      <div class="stat"><span class="stat-val" id="stat-docs">–</span><span class="stat-lbl">Docs</span></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <label>Ask a Question</label>
+    <div class="search-row">
+      <input type="text" id="query-input" placeholder="e.g. How does machine learning work?" disabled>
+      <button id="search-btn" disabled>Search</button>
+    </div>
+    <div class="methods">
+      <button class="method-btn active" data-method="tfidf">TF-IDF</button>
+      <button class="method-btn" data-method="bm25">BM25</button>
+      <button class="method-btn" data-method="both">Both</button>
+    </div>
+    <div class="samples" id="sample-queries"></div>
+    <div id="results"><div class="msg">Loading runtime…</div></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+<script>
+let pyodide = null, ragReady = false, activeMethod = 'tfidf';
+
+const SAMPLE_DOC = `Artificial intelligence (AI) is intelligence demonstrated by machines,
+as opposed to the natural intelligence displayed by animals including humans.
+AI research has been defined as the field of study of intelligent agents, which refers to any
+system that perceives its environment and takes actions that maximize its chance of achieving
+its goals.
+
+Machine learning is a subset of AI that gives computers the ability to learn without being
+explicitly programmed. It focuses on developing computer programs that can access data and
+use it to learn for themselves. The process begins with observations or data, such as examples,
+direct experience, or instruction, so that computers can look for patterns in data and make
+better decisions in the future.
+
+Deep learning is a subset of machine learning that uses neural networks with many layers.
+These deep neural networks have led to dramatic advances in computer vision, natural language
+processing, and speech recognition. Deep learning models learn representations of data with
+multiple levels of abstraction.
+
+Natural language processing (NLP) is a subfield of linguistics, computer science, and
+artificial intelligence concerned with the interactions between computers and human language,
+in particular how to program computers to process and analyze large amounts of natural
+language data. The goal is a computer capable of understanding the contents of documents,
+including the contextual nuances of the language within them.
+
+Retrieval Augmented Generation (RAG) is a technique that combines retrieval systems with
+generative models. Instead of relying solely on the parametric knowledge stored in model
+weights, RAG systems retrieve relevant documents from an external knowledge base and use
+them as context when generating responses. This allows models to access up-to-date information
+and reduces hallucination.`;
+
+const SAMPLE_QUERIES = [
+  "What is machine learning?",
+  "How does deep learning work?",
+  "What is RAG and hallucination?",
+  "NLP and language processing",
+  "AI intelligent agents"
+];
+
+const PYTHON_CODE = `
+import re, math, json
+from collections import Counter, defaultdict
+
+STOP_WORDS = {
+    'a','an','the','and','or','but','in','on','at','to','for','of','with',
+    'by','from','up','about','into','through','during','is','are','was',
+    'were','be','been','being','have','has','had','do','does','did','will',
+    'would','could','should','may','might','shall','can','need','dare',
+    'ought','used','it','its','this','that','these','those','i','you','he',
+    'she','we','they','what','which','who','whom','not','no','so','if',
+    'as','than','then','there','their','they','our','your','his','her',
+    'my','me','him','us','them','each','few','more','most','other','some',
+    'such','any','only','same','also','just','because','while','how','all'
+}
+
+def simple_sent_tokenize(text):
+    sentences = re.split(r'(?<=[.!?])\\s+', text.strip())
+    return [s.strip() for s in sentences if s.strip()]
+
+def decode_html_entities(text):
+    return text.replace('&amp;','&').replace('&lt;','<').replace('&gt;','>').replace('&quot;','"')
+
+class TextPreprocessor:
+    def __init__(self, lowercase=True, remove_html=True, remove_special=True,
+                 remove_stops=True, stem=False, min_token_len=2):
+        self.lowercase=lowercase; self.remove_html=remove_html
+        self.remove_special=remove_special; self.remove_stops=remove_stops
+        self.stem=stem; self.min_token_len=min_token_len
+
+    def process(self, text):
+        if self.lowercase: text = text.lower()
+        if self.remove_html:
+            text = re.sub(r'<[^>]+>', ' ', text)
+            text = decode_html_entities(text)
+        if self.remove_special: text = re.sub(r'[^a-z0-9\\s]', '', text)
+        text = re.sub(r'\\s+', ' ', text).strip()
+        tokens = [t for t in text.split() if len(t) >= self.min_token_len]
+        if self.remove_stops: tokens = [t for t in tokens if t not in STOP_WORDS]
+        return ' '.join(tokens)
+
+def fixed_size_chunk(text, chunk_size=300, overlap=50):
+    overlap = min(overlap, chunk_size - 1); step = chunk_size - overlap
+    chunks, start, cid = [], 0, 0
+    while start < len(text):
+        end = min(start + chunk_size, len(text))
+        chunks.append({'id':cid,'text':text[start:end],'size':end-start})
+        if end == len(text): break
+        start += step; cid += 1
+    return chunks
+
+def sentence_chunk(text, sentences_per_chunk=3, overlap_sentences=1):
+    sentences = simple_sent_tokenize(text)
+    chunks, step = [], max(1, sentences_per_chunk - overlap_sentences)
+    for i in range(0, len(sentences), step):
+        sents = sentences[i:i+sentences_per_chunk]
+        if sents:
+            joined = ' '.join(sents)
+            chunks.append({'id':len(chunks),'text':joined,'size':len(joined)})
+    return chunks
+
+def paragraph_chunk(text, min_chars=50):
+    chunks = []
+    for para in re.split(r'\\n\\n+', text):
+        para = re.sub(r'\\s+', ' ', para).strip()
+        if len(para) >= min_chars:
+            chunks.append({'id':len(chunks),'text':para,'size':len(para)})
+    return chunks
+
+def recursive_chunk(text, chunk_size=400, overlap=60):
+    separators = ['\\n\\n','\\n','. ',' ','']
+    def _split(text, seps):
+        if not seps: return [text[i:i+chunk_size] for i in range(0, len(text), max(1,chunk_size-overlap))]
+        sep = seps[0]; remaining = seps[1:]
+        if sep not in text: return _split(text, remaining)
+        parts = text.split(sep); result = []; current = ''
+        for part in parts:
+            part = part.strip()
+            if not part: continue
+            candidate = (current + sep + part).strip() if current else part
+            if len(candidate) <= chunk_size: current = candidate
+            else:
+                if current: result.append(current)
+                if len(part) > chunk_size:
+                    sub = _split(part, remaining); result.extend(sub[:-1]); current = sub[-1] if sub else ''
+                else: current = part
+        if current: result.append(current)
+        return result
+    raw = _split(text, separators); result = []
+    for i, chunk in enumerate(raw):
+        if i > 0 and overlap > 0:
+            tail = raw[i-1][-overlap:] if len(raw[i-1]) > overlap else raw[i-1]
+            chunk = tail + ' ' + chunk
+        result.append({'id':i,'text':chunk.strip(),'size':len(chunk.strip())})
+    return result
+
+class SimpleTFIDF:
+    def __init__(self): self.vocabulary={}; self.idf_scores={}; self.N=0
+    def _tok(self, text): return re.findall(r'\\b[a-z]+\\b', text.lower())
+    def fit(self, corpus):
+        self.N = len(corpus); df = defaultdict(int)
+        for doc in corpus:
+            for term in set(self._tok(doc)): df[term] += 1
+        self.vocabulary = {t:i for i,t in enumerate(sorted(df.keys()))}
+        self.idf_scores = {t: math.log(self.N/c)+1 for t,c in df.items()}
+        return self
+    def _vec(self, text):
+        tokens = self._tok(text); counts = Counter(tokens); total = max(len(tokens),1)
+        vec = {}
+        for term, cnt in counts.items():
+            if term in self.vocabulary:
+                vec[self.vocabulary[term]] = (cnt/total) * self.idf_scores.get(term,0)
+        norm = math.sqrt(sum(v*v for v in vec.values())) or 1
+        return {k:v/norm for k,v in vec.items()}
+    def transform(self, text): return self._vec(text)
+    def cosine(self, a, b): return sum(a.get(k,0)*b.get(k,0) for k in a)
+    def score_query(self, query, doc_vecs):
+        q = self._vec(query); return [self.cosine(q,dv) for dv in doc_vecs]
+
+class BM25:
+    def __init__(self, k1=1.5, b=0.75): self.k1=k1; self.b=b; self.corpus_tokenized=[]; self.N=0; self.avgdl=0; self.df={}; self.idf={}
+    def _tok(self, text): return [t for t in re.findall(r'\\b[a-z]+\\b', text.lower()) if t not in STOP_WORDS and len(t)>2]
+    def fit(self, corpus):
+        self.corpus_tokenized=[self._tok(d) for d in corpus]; self.N=len(corpus)
+        self.avgdl=sum(len(d) for d in self.corpus_tokenized)/self.N if self.N else 1
+        self.df=defaultdict(int)
+        for doc in self.corpus_tokenized:
+            for t in set(doc): self.df[t]+=1
+        self.idf={t:math.log((self.N-df+0.5)/(df+0.5)+1) for t,df in self.df.items()}
+        return self
+    def score(self, query, idx):
+        qt=self._tok(query); dt=self.corpus_tokenized[idx]; dl=len(dt); dc=Counter(dt); s=0.0
+        for t in qt:
+            if t not in self.idf: continue
+            tf=dc.get(t,0); num=tf*(self.k1+1); den=tf+self.k1*(1-self.b+self.b*dl/self.avgdl)
+            s+=self.idf[t]*(num/den)
+        return s
+    def get_scores(self, query): return [self.score(query,i) for i in range(self.N)]
+
+class MiniRAGPipeline:
+    def __init__(self, chunk_strategy='paragraph', chunk_size=300, chunk_overlap=50, top_k=3):
+        self.chunk_strategy=chunk_strategy; self.chunk_size=chunk_size
+        self.chunk_overlap=chunk_overlap; self.top_k=top_k
+        self.tfidf=SimpleTFIDF(); self.bm25=BM25()
+        self.chunks=[]; self.doc_vecs=[]; self.is_fitted=False
+
+    def _chunk(self, text):
+        if self.chunk_strategy=='fixed': return fixed_size_chunk(text,self.chunk_size,self.chunk_overlap)
+        elif self.chunk_strategy=='sentence': return sentence_chunk(text)
+        elif self.chunk_strategy=='recursive': return recursive_chunk(text,self.chunk_size,self.chunk_overlap)
+        else: return paragraph_chunk(text)
+
+    def ingest(self, documents, doc_names=None):
+        all_chunks=[]
+        for doc_id,doc in enumerate(documents):
+            name=doc_names[doc_id] if doc_names else f'doc_{doc_id}'
+            for chunk in self._chunk(doc):
+                chunk['doc_id']=doc_id; chunk['doc_name']=name; all_chunks.append(chunk)
+        self.chunks=all_chunks; chunk_texts=[c['text'] for c in self.chunks]
+        self.tfidf.fit(chunk_texts); self.doc_vecs=[self.tfidf.transform(t) for t in chunk_texts]
+        self.bm25.fit(chunk_texts); self.is_fitted=True
+        return {'chunks':len(self.chunks),'vocab':len(self.tfidf.vocabulary),'docs':len(documents)}
+
+    def retrieve(self, query, method='tfidf'):
+        if not self.is_fitted: return []
+        if method=='bm25':
+            raw=self.bm25.get_scores(query); mx=max(raw) if max(raw)>0 else 1
+            scores=[s/mx for s in raw]
+        else: scores=self.tfidf.score_query(query,self.doc_vecs)
+        indexed=sorted(enumerate(scores),key=lambda x:x[1],reverse=True)
+        results=[]
+        for rank,(idx,score) in enumerate(indexed[:self.top_k]):
+            if score>0:
+                r=dict(self.chunks[idx]); r['rank']=rank+1; r['score']=round(score,4); r['method']=method
+                results.append(r)
+        return results
+
+    def ask(self, query, method='tfidf'):
+        results=self.retrieve(query,method)
+        if not results: return 'No relevant context found.'
+        context='\\n\\n---\\n'.join([f"[Source: {r['doc_name']}]\\n{r['text']}" for r in results])
+        return f"Use the following context to answer the question.\\n\\nCONTEXT:\\n{context}\\n\\nQUESTION: {query}\\n\\nANSWER:"
+
+rag=None
+
+def do_ingest(doc_text, strategy, top_k):
+    global rag; rag=MiniRAGPipeline(chunk_strategy=strategy,top_k=int(top_k))
+    return rag.ingest([doc_text],['Document'])
+
+def do_retrieve(query, method):
+    if rag is None: return json.dumps([])
+    if method=='both':
+        return json.dumps({'tfidf':rag.retrieve(query,'tfidf'),'bm25':rag.retrieve(query,'bm25')})
+    return json.dumps(rag.retrieve(query,method))
+
+def do_ask(query, method):
+    if rag is None: return 'Pipeline not initialized.'
+    return rag.ask(query,method if method!='both' else 'tfidf')
+
+print('RAG_READY')
+`;
+
+// DOM
+const statusEl   = document.getElementById('status');
+const docInput   = document.getElementById('doc-input');
+const ingestBtn  = document.getElementById('ingest-btn');
+const queryInput = document.getElementById('query-input');
+const searchBtn  = document.getElementById('search-btn');
+const resultsEl  = document.getElementById('results');
+
+docInput.value = SAMPLE_DOC;
+
+// Sample queries
+SAMPLE_QUERIES.forEach(q => {
+  const btn = document.createElement('button');
+  btn.className = 'sample-q';
+  btn.textContent = q;
+  btn.addEventListener('click', () => { queryInput.value = q; if (ragReady) doSearch(); });
+  document.getElementById('sample-queries').appendChild(btn);
+});
+
+// Method toggle
+document.querySelectorAll('.method-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.method-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeMethod = btn.dataset.method;
+  });
+});
+
+// Load Pyodide
+async function loadRuntime() {
+  try {
+    statusEl.textContent = '⏳ Loading Python runtime…';
+    pyodide = await loadPyodide();
+    statusEl.textContent = '⏳ Initializing RAG pipeline…';
+    await pyodide.runPythonAsync(PYTHON_CODE);
+    statusEl.textContent = '✅ Runtime ready — click "Ingest & Index" to start';
+    ingestBtn.disabled = false;
+    resultsEl.innerHTML = '<div class="msg">Ingest your document, then ask a question.</div>';
+  } catch(e) {
+    statusEl.textContent = '❌ Failed to load runtime: ' + e.message;
+  }
+}
+
+// Ingest
+ingestBtn.addEventListener('click', async () => {
+  if (!pyodide || !docInput.value.trim()) return;
+  ingestBtn.disabled = true; ingestBtn.textContent = '⏳ Indexing…';
+  statusEl.textContent = '⏳ Ingesting and indexing…';
+  try {
+    pyodide.globals.set('_doc', docInput.value.trim());
+    pyodide.globals.set('_strategy', document.getElementById('chunk-strategy').value);
+    pyodide.globals.set('_topk', parseInt(document.getElementById('top-k').value));
+    const stats = JSON.parse(await pyodide.runPythonAsync(`import json; json.dumps(do_ingest(_doc,_strategy,_topk))`));
+    document.getElementById('stat-chunks').textContent = stats.chunks;
+    document.getElementById('stat-vocab').textContent = stats.vocab > 999 ? (stats.vocab/1000).toFixed(1)+'k' : stats.vocab;
+    document.getElementById('stat-docs').textContent = stats.docs;
+    ragReady = true; queryInput.disabled = false; searchBtn.disabled = false;
+    statusEl.textContent = `✅ Indexed ${stats.chunks} chunks · ${stats.vocab} vocab terms`;
+    resultsEl.innerHTML = `<div class="msg">✅ Pipeline ready! Ask a question above.</div>`;
+  } catch(e) { statusEl.textContent = '❌ Ingest error: ' + e.message; }
+  ingestBtn.disabled = false; ingestBtn.textContent = '⚡ Ingest & Index';
+});
+
+// Search
+searchBtn.addEventListener('click', doSearch);
+queryInput.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+
+async function doSearch() {
+  const query = queryInput.value.trim();
+  if (!query || !ragReady) return;
+  searchBtn.disabled = true; searchBtn.textContent = '…';
+  statusEl.textContent = `🔍 Searching: "${query}"`;
+  resultsEl.innerHTML = '<div class="msg">Retrieving…</div>';
+  try {
+    pyodide.globals.set('_query', query);
+    pyodide.globals.set('_method', activeMethod);
+    const rawResults = await pyodide.runPythonAsync(`do_retrieve(_query,_method)`);
+    const promptText = await pyodide.runPythonAsync(`do_ask(_query,_method)`);
+    const parsed = JSON.parse(rawResults);
+    if (activeMethod === 'both') renderBoth(query, parsed.tfidf, parsed.bm25, promptText);
+    else renderResults(query, parsed, activeMethod, promptText);
+    statusEl.textContent = '✅ Done';
+  } catch(e) {
+    resultsEl.innerHTML = `<div class="msg">Error: ${e.message}</div>`;
+    statusEl.textContent = '❌ Search error';
+  }
+  searchBtn.disabled = false; searchBtn.textContent = 'Search';
+}
+
+function hl(text, query) {
+  query.toLowerCase().split(/\s+/).filter(w => w.length > 2).forEach(w => {
+    text = text.replace(new RegExp(`\\b(${w})\\b`, 'gi'), '<mark>$1</mark>');
+  });
+  return text;
+}
+
+function cardHtml(r, query, maxScore) {
+  const pct = Math.round((r.score / maxScore) * 100);
+  return `<div class="result-card">
+    <div class="result-head">
+      <span class="rank">#${r.rank}</span>
+      <span>📄 ${r.doc_name || 'Document'}</span>
+      <div class="score-bar"><div class="score-fill" style="width:${pct}%"></div></div>
+      <span>${r.score.toFixed(4)}</span>
+    </div>
+    <div class="result-body">${hl(r.text, query)}</div>
+  </div>`;
+}
+
+function promptHtml(pt) {
+  return `<div class="prompt-box">
+    <div class="prompt-head">📋 Generated Prompt (for LLM) <button onclick="copyPrompt()">Copy</button></div>
+    <pre id="prompt-output">${esc(pt)}</pre>
+  </div>`;
+}
+
+function renderResults(query, results, method, promptText) {
+  if (!results.length) { resultsEl.innerHTML = '<div class="msg">No relevant results found.</div>'; return; }
+  const max = results[0].score || 1;
+  let html = `<div style="font-size:12px;color:#666;margin-bottom:6px;">Method: <b>${method.toUpperCase()}</b> · Query: <i>"${query}"</i></div>`;
+  results.forEach(r => html += cardHtml(r, query, max));
+  html += promptHtml(promptText);
+  resultsEl.innerHTML = html;
+  window._promptText = promptText;
+}
+
+function renderBoth(query, tRes, bRes, promptText) {
+  if (!tRes.length && !bRes.length) { resultsEl.innerHTML = '<div class="msg">No results found.</div>'; return; }
+  const maxT = tRes[0]?.score || 1, maxB = bRes[0]?.score || 1;
+  let tCol = `<div class="col-label">TF-IDF (Cosine Similarity)</div>`;
+  tRes.forEach(r => tCol += cardHtml(r, query, maxT));
+  let bCol = `<div class="col-label">BM25 (Okapi)</div>`;
+  bRes.forEach(r => bCol += cardHtml(r, query, maxB));
+  resultsEl.innerHTML = `
+    <div style="font-size:12px;color:#666;margin-bottom:6px;">TF-IDF vs BM25 · Query: <i>"${query}"</i></div>
+    <div class="two-col"><div>${tCol}</div><div>${bCol}</div></div>
+    ${promptHtml(promptText)}`;
+  window._promptText = promptText;
+}
+
+function copyPrompt() {
+  if (!window._promptText) return;
+  navigator.clipboard.writeText(window._promptText).then(() => {
+    const btn = document.querySelector('.prompt-head button');
+    if (btn) { btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = 'Copy', 1500); }
+  });
+}
+
+function esc(t) { return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+loadRuntime();
+</script>
+</body>
+</html>
